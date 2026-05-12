@@ -7,7 +7,7 @@
   },
   "scripts": {
     "dev": "bun run src/index.ts",
-    "compile": "bun build src/index.ts --outdir dist",
+    "compile": "bun build src/index.ts --target bun --outdir dist",
     "start": "bun run dist/index.js"
   },
   "devDependencies": {

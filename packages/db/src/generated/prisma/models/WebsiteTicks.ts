@@ -165,7 +165,7 @@ export type WebsiteTicksGroupByOutputType = {
   _max: WebsiteTicksMaxAggregateOutputType | null
 }
 
-type GetWebsiteTicksGroupByPayload<T extends WebsiteTicksGroupByArgs> = Prisma.PrismaPromise<
+export type GetWebsiteTicksGroupByPayload<T extends WebsiteTicksGroupByArgs> = Prisma.PrismaPromise<
   Array<
     Prisma.PickEnumerable<WebsiteTicksGroupByOutputType, T['by']> &
       {
@@ -1287,6 +1287,11 @@ export type WebsiteTicksFindManyArgs<ExtArgs extends runtime.Types.Extensions.In
    * Skip the first `n` WebsiteTicks.
    */
   skip?: number
+  /**
+   * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+   * 
+   * Filter by unique combinations of WebsiteTicks.
+   */
   distinct?: Prisma.WebsiteTicksScalarFieldEnum | Prisma.WebsiteTicksScalarFieldEnum[]
 }
 

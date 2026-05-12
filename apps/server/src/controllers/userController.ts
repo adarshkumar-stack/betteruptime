@@ -1,4 +1,5 @@
 import express from 'express'
+import axios from 'axios'
 import { newClient } from '@repo/db'
 import type { authenticatedRequest } from '../interfaces/interface'
 
@@ -80,7 +81,7 @@ export async function websitesOverview(req: authenticatedRequest,res: express.Re
 
 export async function loadWebsiteData(req: authenticatedRequest, res: express.Response){
     const user_id = req.user_id 
-    const website_id = req.body.websiteid
+    const website_id = req.body.website_id
     if (!user_id || !website_id) return res.status(401).json({
         message: "userid or websiteid param is missing"
     })
@@ -90,6 +91,16 @@ export async function loadWebsiteData(req: authenticatedRequest, res: express.Re
                 id: true,
                 name: true,
             },
+        })
+
+        const found = await newClient.website.findFirst({
+            where: {
+                id: website_id,
+                owner_id: user_id
+            }
+        })
+        if (!found) return res.status(404).json({
+            message: "No such website linked with given user"
         })
 
         const websiteTicks = await Promise.all(
@@ -133,7 +144,7 @@ export async function loadWebsiteData(req: authenticatedRequest, res: express.Re
 
 export async function addNewWebsite(req: authenticatedRequest, res: express.Response){
     const user_id = req.user_id 
-    const new_url = req.body.url
+    const new_url = normalizeWebsiteUrl(req.body.url)
     if (!user_id || !new_url) {
         return res.status(401).json({
             message: "userid or url is missing"
@@ -149,6 +160,13 @@ export async function addNewWebsite(req: authenticatedRequest, res: express.Resp
         if (exist) return res.status(200).json({
             message: "URL already linked with you"
         })
+        try {
+            await axios.get(new_url, { timeout: 10000 })
+        } catch (err) {
+            return res.status(400).json({
+                message: "URL is not reachable"
+            })
+        }
         const result = await newClient.website.create({
             data: {
                 owner_id: user_id,
@@ -169,7 +187,7 @@ export async function addNewWebsite(req: authenticatedRequest, res: express.Resp
 
 export async function removeWebsite(req: authenticatedRequest, res: express.Response){
     const user_id = req.user_id 
-    const delete_url = req.body.url as string
+    const delete_url = normalizeWebsiteUrl(req.body.url)
     if (!user_id || !delete_url) {
         return res.status(401).json({
             message: "userid or url is missing"
@@ -188,11 +206,18 @@ export async function removeWebsite(req: authenticatedRequest, res: express.Resp
         if (!exist) return res.status(200).json({
             message: "No such URL linked with given user"
         })
-        await newClient.website.delete({
-            where: {
-                id: exist.id
-            }
-        })
+        await newClient.$transaction([
+            newClient.websiteTicks.deleteMany({
+                where: {
+                    website_id: exist.id
+                }
+            }),
+            newClient.website.delete({
+                where: {
+                    id: exist.id
+                }
+            })
+        ])
         
         return res.status(200).json({
             message: "URL deleted successfully"
@@ -202,5 +227,19 @@ export async function removeWebsite(req: authenticatedRequest, res: express.Resp
         return res.status(500).json({
             message: "Error while adding website"
         })
+    }
+}
+
+function normalizeWebsiteUrl(url: unknown) {
+    if (typeof url !== "string") return null
+
+    try {
+        const parsed = new URL(url)
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+            return null
+        }
+        return parsed.toString()
+    } catch {
+        return null
     }
 }

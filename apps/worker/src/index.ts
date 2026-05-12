@@ -1,85 +1,106 @@
-import { newClient } from '@repo/db'
-import { client, addConsumer, bulkAcknowledge } from '@repo/redis-client'
-import { type RedisArgument } from 'redis'
+import { client, addConsumer } from '@repo/redis-client'
 import axios from 'axios'
-import type { EnumType } from 'typescript'
 
-const STREAM_KEY = process.env["STREAM_KEY"]
-if (!STREAM_KEY) throw new Error("STREAM_KEY not found")
+const STREAM_KEY = requireEnv("STREAM_KEY")
 
-const CONSUMER_NUMBER = process.env["CONSUMER_NUMBER"] as RedisArgument
-if (!CONSUMER_NUMBER) throw new Error("CONSUMER_NUMBER is missing")
+const CONSUMER_NUMBER = requireEnv("CONSUMER_NUMBER")
 
-const CONSUMER_GROUP = process.env["CONSUMER_GROUP"] as RedisArgument
-if (!CONSUMER_GROUP) throw new Error("CONSUEMR_GROUP is missing")
+const CONSUMER_GROUP = requireEnv("CONSUMER_GROUP")
 
-const CONSUMER_GROUP_ID = process.env["CONSUMER_GROUP_ID"]!
-if (!CONSUMER_GROUP_ID) throw new Error("CONSUMER_GROUP_ID is missing")
+const REGION_ID = process.env["REGION_ID"] || requireEnv("CONSUMER_GROUP_ID")
 
-const NOTIFICATION_QUEUE_KEY = process.env["NOTIFICATION_QUEUE_KEY"] as RedisArgument
-if (!NOTIFICATION_QUEUE_KEY) throw new Error("NOTIFICATION_QUEUE_KEY not found")
+const NOTIFICATION_QUEUE_KEY = requireEnv("NOTIFICATION_QUEUE_KEY")
 
-await client.connect()
-await client.xGroupCreate(STREAM_KEY, `betteruptime:${CONSUMER_GROUP}` as RedisArgument, '0')
+const DB_STREAM_KEY = requireEnv("DB_STREAM_KEY")
 
-async function main(){
-    while (true) {
-        const response = await addConsumer(CONSUMER_GROUP, CONSUMER_NUMBER, 10)
-        if (!response) continue
+type WebsiteStatus = 'up' | 'down' | 'pending'
 
-        await Promise.all(
-            // @ts-ignore
-            response[0].messages.map(({id, message}) => {
-                return checkStatus(message.url, CONSUMER_GROUP_ID, id)
-            })
-        )
-
-        // @ts-ignore
-        const urlList = response[0].messages.map(({id}) => id)
-
-        await bulkAcknowledge(CONSUMER_GROUP, urlList) 
+type WebsiteMessage = {
+    id: string
+    message: {
+        id?: string
+        website_id?: string
+        url?: string
     }
 }
 
-const DB_STREAM_KEY = process.env["DB_STREAM_KEY"] as RedisArgument
-if (!DB_STREAM_KEY) throw new Error("DB_STREAM_KEY not found")
+await client.connect()
+try {
+    await client.xGroupCreate(STREAM_KEY, CONSUMER_GROUP, '0')
+} catch (error) {
+    if (!(error instanceof Error) || !error.message.includes('BUSYGROUP')) {
+        throw error
+    }
+}
 
-const websiteTickPipeline = client.multi()
-let count = 0
+async function main(){
+    while (true) {
+        try {
+            const response = await addConsumer(
+                CONSUMER_GROUP,
+                CONSUMER_NUMBER,
+                10
+            ) as Array<{ messages: WebsiteMessage[] }> | null
+            if (!response?.length) continue
+
+            const messages = response.flatMap((stream) => stream.messages) as WebsiteMessage[]
+            const processedIds: string[] = []
+
+            await Promise.all(
+                messages.map(async ({ id, message }) => {
+                    const websiteId = message.website_id || message.id
+                    if (!message.url || !websiteId) {
+                        processedIds.push(id)
+                        return
+                    }
+
+                    await checkStatus(message.url, REGION_ID, websiteId)
+                    processedIds.push(id)
+                })
+            )
+
+            if (processedIds.length) {
+                await client.xAck(STREAM_KEY, CONSUMER_GROUP, processedIds)
+            }
+        } catch (error) {
+            console.log("Worker loop error:", error)
+            await wait(1000)
+        }
+    }
+}
 
 async function checkStatus(url: string, region_id: string, website_id: string) {
     const start = Date.now()
-    let status: websiteStatus
-    axios.get(url).then(() => {
+    let status: WebsiteStatus = 'pending'
+
+    try {
+        await axios.get(url)
         status = 'up'
-    }).catch(async () => {
+    } catch {
         status = 'down'
-        await client.lPush(NOTIFICATION_QUEUE_KEY, {url: url, time: Date.now(), type: 'website-down'}.toString())
+        await client.lPush(
+            NOTIFICATION_QUEUE_KEY,
+            JSON.stringify({ url, time: Date.now(), type: 'website-down' })
+        )
+    }
 
-    }).finally(async () => {
-        const end = Date.now()
-        const responseTime = end - start
-        const data =  {
-                response_time_ms: `${responseTime}` ,
-                region_id: '',
-                website_id: '',
-                status: status
-        }
-
-        if (count < 10) {
-            websiteTickPipeline.xAdd(DB_STREAM_KEY, '*', data)
-            count++
-        } else {
-            count = 0
-            websiteTickPipeline.exec()
-        }
+    const responseTime = Date.now() - start
+    await client.xAdd(DB_STREAM_KEY, '*', {
+        response_time_ms: String(responseTime),
+        region_id,
+        website_id,
+        status
     })
 }
 
-enum websiteStatus {
-  up,
-  down,
-  pending
+function wait(ms: number) {
+    return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function requireEnv(name: string): string {
+    const value = process.env[name]
+    if (!value) throw new Error(`${name} is missing`)
+    return value
 }
 
 main()

@@ -2,6 +2,7 @@ import { createClient, type RedisArgument } from 'redis'
 import { newClient } from '@repo/db'
 
 const STREAM_KEY = process.env.STREAM_KEY as RedisArgument
+if (!STREAM_KEY) throw new Error("STREAM_KEY is missing")
 
 export const client = createClient();
 
@@ -34,11 +35,14 @@ export async function bulkAddDataToStream(BATCH_SIZE: number) {
         if (!entriesToAdd.length) return 
 
         for (let i = 0; i < entriesToAdd.length; i += BATCH_SIZE) {
-            const batch: { url: string}[] = entriesToAdd.slice(i, i + BATCH_SIZE);
+            const batch: { id: string, url: string}[] = entriesToAdd.slice(i, i + BATCH_SIZE);
             const pipeline = client.multi();
 
             batch.forEach(entry=> {
-                pipeline.xAdd(STREAM_KEY, '*', entry)
+                pipeline.xAdd(STREAM_KEY, '*', {
+                    website_id: entry.id,
+                    url: entry.url
+                })
             })
             await pipeline.exec()
         }
@@ -61,8 +65,8 @@ export async function addConsumer(CONSUMER_GROUP: RedisArgument, CONSUMER_NUMBER
 
 export async function bulkAcknowledge(CONSUEMR_GROUP: RedisArgument, stream_ids: Array<string>){
     const pipeline = client.multi()
-    stream_ids.forEach(async (stream_id) => {
+    stream_ids.forEach((stream_id) => {
         pipeline.xAck(STREAM_KEY, CONSUEMR_GROUP, stream_id)
     })
-    pipeline.exec()
+    await pipeline.exec()
 }

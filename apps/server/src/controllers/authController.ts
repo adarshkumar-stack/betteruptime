@@ -5,13 +5,24 @@ import bcrypt from 'bcrypt'
 import jwt from 'jsonwebtoken'
 
 const User = z.object({
-    user_email: z.string(),
-    password : z.string().min(4).optional()
+    email: z.string().email(),
+    password : z.string().min(4)
 })
+
+const JWT_SECRET = requireEnv("JWT_SECRET")
+const cookieOptions = {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    secure: process.env["NODE_ENV"] === "production",
+    maxAge: 24 * 60 * 60 * 1000
+}
 
 export async function signinController(req: express.Request, res: express.Response){
     let { email, password } = req.body;
     if (!email) return res.status(401).json({message : "Email field is empty"})
+    if (!password) return res.status(401).json({
+        message:"Password field is empty"
+    })
     try {
         const user = await newClient.user.findFirst({
             where: { email },
@@ -22,27 +33,22 @@ export async function signinController(req: express.Request, res: express.Respon
             }
         })
         if (!user) return res.status(401).json({message : "User not found"})
-        if (user.password) {
-            if (!password) return res.status(401).json({
-                message:"Password field is empty"
-            })
-            const isMatch = await bcrypt.compare(password, user.password)
-            if (!isMatch) {
-                return res.status(401).json({ message: "Invalid credentials" })
-            }
+        if (!user.password) {
+            return res.status(401).json({ message: "Invalid credentials" })
         }
+
+        const isMatch = await bcrypt.compare(password, user.password)
+        if (!isMatch) {
+            return res.status(401).json({ message: "Invalid credentials" })
+        }
+
         const token = jwt.sign(
             { user_id: user.id },
-            process.env["JWT_SECRET"] || "default_secret",
+            JWT_SECRET,
             { expiresIn: '24h' }
         )
 
-        res.cookie('jwt', token, {
-            httpOnly: true,
-            sameSite: 'none',
-            secure: true,
-            maxAge: 24 * 60 * 60 * 1000
-        })
+        res.cookie('jwt', token, cookieOptions)
 
         res.status(200).json({
             message: "Login successful",
@@ -55,7 +61,11 @@ export async function signinController(req: express.Request, res: express.Respon
 }
 
 export function signoutController(req: express.Request, res: express.Response){
-    res.clearCookie('jwt', { httpOnly: true, sameSite: 'none', secure: true })
+    res.clearCookie('jwt', {
+        httpOnly: cookieOptions.httpOnly,
+        sameSite: cookieOptions.sameSite,
+        secure: cookieOptions.secure
+    })
     res.status(200).json({
         message: "User logged out successfully"
     })
@@ -63,17 +73,14 @@ export function signoutController(req: express.Request, res: express.Response){
 
 export async function signupController(req: express.Request, res: express.Response){
     const validuser = User.safeParse(req.body)
-    if (!validuser) {
+    if (!validuser.success) {
         return res.status(400).json({
             message:"Credentials are not came as expected"
         })
     }
-    const password = validuser.data?.password
-    const user_email = validuser.data?.user_email as string
-    let hashPassword = null
-    if (password) {
-        hashPassword = bcrypt.hashSync(password, 4)
-    }
+    const password = validuser.data.password
+    const user_email = validuser.data.email
+    const hashPassword = await bcrypt.hash(password, 10)
     try {
         const user = await newClient.user.findUnique({
             where: {
@@ -106,4 +113,10 @@ export async function signupController(req: express.Request, res: express.Respon
             message: "DB connection error"
         })
     }
+}
+
+function requireEnv(name: string): string {
+    const value = process.env[name]
+    if (!value) throw new Error(`${name} is missing`)
+    return value
 }
